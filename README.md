@@ -22,6 +22,7 @@ This repository contains the **Firebase Backend** logic for the AURORA ecosystem
 *   **Carbon Emission Calculation**: Automated server-side calculation of CO2 emissions based on user consumption data to ensure accuracy and consistency across all platforms.
 *   **PV Investment Analysis**: Complex logic to calculate investment returns, energy production, and environmental impact for community solar projects.
 *   **Data Management & Privacy**: Automated workflows for user data management, including secure deletion and data export features to ensure GDPR compliance.
+*   **Dashboard Export**: Weekly export (Mondays 00:30 Europe/Berlin) of an anonymous aggregate for the [Dashboard](https://dashboard.aurora-h2020.eu), including user activity and the origin of consumptions. See [documentation/export_user_data_documentation.md](documentation/export_user_data_documentation.md).
 *   **Recurring Consumptions**: Background processes that automatically generate consumption entries for recurring user activities (e.g., monthly heating bills).
 *   **Recommendations Engine**: Generates and delivers personalized energy-saving tips to users based on their usage patterns.
 *   **External Integrations**: Fetches and processes data from external APIs to enrich the user experience with real-time information.
@@ -38,7 +39,7 @@ The AURORA Backend is built on the **Firebase** platform, leveraging serverless 
     *   **Firestore**: NoSQL document database with robust security rules.
     *   **Authentication**: Secure user identity management.
     *   **Storage**: Blob storage for user content and assets.
-*   **Testing**: Firestore security rules are tested with `mocha` and `@firebase/rules-unit-testing` against the Firestore emulator. Cloud Functions have no automated tests; CI runs lint and build.
+*   **Testing**: Firestore security rules are tested with `mocha` and `@firebase/rules-unit-testing` against the Firestore emulator. Cloud Functions: CI runs lint, build and unit tests (`npm test` in `functions/`, Node.js built-in test runner). Unit tests currently cover the aggregation of the dashboard export.
 
 ## Installation & Setup
 
@@ -84,6 +85,7 @@ The project is organized to separate concerns between different types of cloud f
     *   `pub-sub`: Scheduled tasks (CRON jobs) for background processing (e.g., daily data fetching).
     *   `models`: TypeScript interfaces and data models shared across functions.
     *   `shared-functions`: Reusable utility logic.
+*   `documentation`: Data model and export documentation.
 *   `security-rules`
     *   `firestore.rules`: Security and validation rules for the Firestore database.
     *   `storage-aurora-dashboard.rules`: Security rules for Firebase Storage.
