@@ -7,11 +7,19 @@ Weekly, every Monday at 00:30 Europe/Berlin (`schedule: "every monday 00:30"`, `
 
 ## Output
 Each run writes two files with the same timestamp `<ms>` (milliseconds since epoch, the export time) to the `aurora-dashboard` bucket:
-- `dashboard-data/summarised-export-<ms>.json`: public aggregate used by the Dashboard (see below). Users listed in `_export-user-data-blacklisted-users` are excluded. Contains no user IDs.
+- `dashboard-data/summarised-export-<ms>.json`: public aggregate used by the Dashboard (see below). Users listed in `_export-user-data-blacklisted-users` are excluded. Contains no user IDs. This is a public aggregate, not an anonymised dataset: in cities with few accounts the values can reveal a single account's activity (e.g. `activeUsersLast28Days: 1` in a city with one account). Small counts are deliberately not masked.
 - `user-data-backup/users-backup-<ms>.json`: admin-only backup per user (without names, descriptions and marketing/legal fields), including all consumptions, origin markers and recurring consumptions.
 
 ## Summarised export (`GlobalSummary`)
-Structure: `countries[]` > `cities[]` > `users` and `categories[]`. Users without a country are listed under `otherCountry`, users without a city under `otherCity`. Model types: `functions/src/models/global-summary/`.
+Structure: `countries[]` > `cities[]` > `users` and `categories[]`. Model types: `functions/src/models/global-summary/`.
+
+### Country, city and gender labels
+`country`, `city` and `gender` are profile fields the user can write, so they are checked before they are used as `countryID`, `cityID` and `demographicCategory`:
+- `countryID`: the user's `country` if it is the ID of a document in `countries`, otherwise `otherCountry`.
+- `cityID`: the user's `city` if it is the ID of a document in `countries/{countryID}/cities` of that same country, otherwise `otherCity` (also always `otherCity` when the country is unknown).
+- `demographicCategory`: the user's `gender` if it is one of `male`, `female`, `nonBinary`, `other`, otherwise `unknown`.
+
+Missing, `null` and empty values use the same fallbacks. The country and city IDs are read once per run (IDs only). The function logs how many users had an unknown non-empty value (counts only, no values). If no countries can be read, the export stops without writing files.
 
 ### Export time and activity windows
 The export time `t` is the `date` field of the summary (same value as `<ms>` in the file name). Windows are half-open and exactly 28 × 24 hours long, relative to `t`:
@@ -34,7 +42,7 @@ Empty or `null` marker values count as no marker.
 - `usersWithActiveRecurringRule` (Number): users with at least one document in `users/{uid}/recurring-consumptions` where `isEnabled == true`.
 - `genders[]`: users per gender.
 
-Consumptions with a missing or invalid `createdAt`, or a `createdAt` at or after the export time (e.g. wrong device clock), never count as activity. The function logs how many manual consumptions were affected (counts only, no user data).
+Consumptions with a missing or invalid `createdAt`, or a `createdAt` at or after the export time (e.g. wrong device clock), never count as activity. The function logs how many manual consumptions were affected (counts only, no user data). Besides Firestore timestamps, plain `{ seconds, nanoseconds }` maps are accepted only with integer `seconds` and integer `nanoseconds` in 0 to 999,999,999; anything else is invalid.
 
 Limits: `createdAt` comes from the device clock on Android and Web. On iOS, editing an entry resets `createdAt`, so edits count as activity.
 

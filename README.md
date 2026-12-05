@@ -22,7 +22,7 @@ This repository contains the **Firebase Backend** logic for the AURORA ecosystem
 *   **Carbon Emission Calculation**: Automated server-side calculation of CO2 emissions based on user consumption data to ensure accuracy and consistency across all platforms.
 *   **PV Investment Analysis**: Complex logic to calculate investment returns, energy production, and environmental impact for community solar projects.
 *   **Data Management & Privacy**: Automated workflows for user data management, including secure deletion and data export features to ensure GDPR compliance.
-*   **Dashboard Export**: Weekly export (Mondays 00:30 Europe/Berlin) of an anonymous aggregate for the [Dashboard](https://dashboard.aurora-h2020.eu), including user activity and the origin of consumptions. See [documentation/export_user_data_documentation.md](documentation/export_user_data_documentation.md).
+*   **Dashboard Export**: Weekly export (Mondays 00:30 Europe/Berlin) of a public aggregate (per country, city and category, no user IDs) for the [Dashboard](https://dashboard.aurora-h2020.eu), including user activity and the origin of consumptions. See [documentation/export_user_data_documentation.md](documentation/export_user_data_documentation.md).
 *   **Recurring Consumptions**: Background processes that automatically generate consumption entries for recurring user activities (e.g., monthly heating bills).
 *   **Recommendations Engine**: Generates and delivers personalized energy-saving tips to users based on their usage patterns.
 *   **External Integrations**: Fetches and processes data from external APIs to enrich the user experience with real-time information.
@@ -39,7 +39,7 @@ The AURORA Backend is built on the **Firebase** platform, leveraging serverless 
     *   **Firestore**: NoSQL document database with robust security rules.
     *   **Authentication**: Secure user identity management.
     *   **Storage**: Blob storage for user content and assets.
-*   **Testing**: Firestore security rules are tested with `mocha` and `@firebase/rules-unit-testing` against the Firestore emulator. Cloud Functions: CI runs lint, build and unit tests (`npm test` in `functions/`, Node.js built-in test runner). Unit tests currently cover the aggregation of the dashboard export.
+*   **Testing**: Firestore security rules are tested with `mocha` and `@firebase/rules-unit-testing` against the Firestore emulator. Cloud Functions: CI runs lint, build and unit tests (`npm test` in `functions/`, Node.js built-in test runner) on every push and before every deployment. Unit tests currently cover the aggregation of the dashboard export, including a regression test against the output of the original export code (`functions/test/fixtures/generate-legacy-summary.sh` regenerates its expected JSON).
 
 ## Installation & Setup
 
