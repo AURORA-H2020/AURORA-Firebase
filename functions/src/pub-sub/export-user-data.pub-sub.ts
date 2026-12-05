@@ -77,14 +77,14 @@ function anonymiseUserData(
 
 /**
  * [exportUserData]
- * A Cloud Function which is triggered by a pub/sub every day at 00:30.
+ * A Cloud Function which is triggered every Monday at 00:30 (Europe/Berlin).
  * It creates an extract of all Firestore documents within the user collection,
  * summarises the data, and uploads a JSON object to a cloud bucket.
  * Activity windows in the summary (last 28 days, previous 28 days) are relative to the export time.
  */
 export const exportUserData = onSchedule(
 	{
-		schedule: "every day 00:30",
+		schedule: "every monday 00:30",
 		timeZone: "Europe/Berlin",
 		timeoutSeconds: 500,
 		memory: "2GiB",
