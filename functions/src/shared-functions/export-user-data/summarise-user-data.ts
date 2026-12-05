@@ -3,6 +3,7 @@ import type { ConsumptionCategory } from "../../models/consumption/consumption-c
 import type { ConsumptionSummary } from "../../models/consumption-summary/consumption-summary";
 import type { GlobalSummaryCategorySource } from "../../models/global-summary/city/category/category-source/global-summary-category-source";
 import type { GlobalSummaryCategory } from "../../models/global-summary/city/category/global-summary-category";
+import type { GlobalSummaryConsumptionsByOrigin } from "../../models/global-summary/city/category/global-summary-consumptions-by-origin";
 import type { GlobalSummaryCategoryTemporalMonth } from "../../models/global-summary/city/category/temporal/global-summary-category-temporal-month";
 import type { GlobalSummaryCategoryTemporalYear } from "../../models/global-summary/city/category/temporal/global-summary-category-temporal-year";
 import type { GlobalSummaryDemographicCategory } from "../../models/global-summary/city/demographic-category/global-summary-demographic-category";
@@ -32,22 +33,152 @@ export interface ConsolidatedUsers {
 }
 
 /**
+ * Length of one activity window in days.
+ */
+export const ACTIVITY_WINDOW_DAYS = 28;
+
+const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
+const ACTIVITY_WINDOW_MILLISECONDS = ACTIVITY_WINDOW_DAYS * DAY_IN_MILLISECONDS;
+
+/**
+ * How a consumption was created, derived from its origin markers.
+ */
+export type ConsumptionOrigin = keyof GlobalSummaryConsumptionsByOrigin;
+
+/**
+ * Activity window a timestamp falls into, relative to the export time.
+ * - `last`: [exportTime - 28 days, exportTime)
+ * - `previous`: [exportTime - 56 days, exportTime - 28 days)
+ */
+export type ActivityWindow = "last" | "previous";
+
+/**
+ * Counts about data quality, for logging only. Contains no user data.
+ */
+export interface SummaryDiagnostics {
+	/**
+	 * Manual consumptions (no origin marker) of non-blacklisted users with a missing or invalid `createdAt`.
+	 * They are not counted as activity.
+	 */
+	manualConsumptionsWithInvalidCreatedAt: number;
+	/**
+	 * Manual consumptions of non-blacklisted users with `createdAt` at or after the export time
+	 * (e.g. wrong device clock). They are not counted as activity.
+	 */
+	manualConsumptionsWithFutureCreatedAt: number;
+}
+
+export interface SummariseUserDataResult {
+	summary: GlobalSummary;
+	diagnostics: SummaryDiagnostics;
+}
+
+/**
+ * Determines the origin of a consumption from its markers.
+ * A PV investment marker takes precedence over a recurring consumption marker.
+ *
+ * @param {Consumption} consumption - The consumption.
+ * @return {ConsumptionOrigin} The origin of the consumption.
+ */
+export function getConsumptionOrigin(
+	consumption: Pick<
+		Consumption,
+		"generatedByRecurringConsumptionId" | "generatedByPvInvestmentId"
+	>,
+): ConsumptionOrigin {
+	if (consumption.generatedByPvInvestmentId) return "pvInvestment";
+	if (consumption.generatedByRecurringConsumptionId) return "recurring";
+	return "manual";
+}
+
+/**
+ * Converts a Firestore timestamp (or a Date, or a plain `{ seconds, nanoseconds }` object) to milliseconds.
+ *
+ * @param {unknown} value - The value to convert.
+ * @return {number | undefined} The milliseconds since epoch, or undefined if the value is missing or invalid.
+ */
+export function timestampToMillis(value: unknown): number | undefined {
+	if (value === null || typeof value !== "object") return undefined;
+
+	let millis: number | undefined;
+	if (value instanceof Date) {
+		millis = value.getTime();
+	} else {
+		const timestamp = value as {
+			toMillis?: unknown;
+			seconds?: unknown;
+			nanoseconds?: unknown;
+		};
+		if (typeof timestamp.toMillis === "function") {
+			millis = (timestamp.toMillis as () => unknown).call(value) as number;
+		} else if (typeof timestamp.seconds === "number") {
+			const nanoseconds =
+				typeof timestamp.nanoseconds === "number" ? timestamp.nanoseconds : 0;
+			millis = timestamp.seconds * 1000 + Math.floor(nanoseconds / 1e6);
+		}
+	}
+
+	return typeof millis === "number" && Number.isFinite(millis)
+		? millis
+		: undefined;
+}
+
+/**
+ * Returns the activity window a timestamp falls into.
+ *
+ * @param {number} millis - The timestamp in milliseconds.
+ * @param {number} exportTime - The export time in milliseconds.
+ * @return {ActivityWindow | undefined} The window, or undefined if outside both windows.
+ */
+export function getActivityWindow(
+	millis: number,
+	exportTime: number,
+): ActivityWindow | undefined {
+	if (millis >= exportTime) return undefined;
+	if (millis >= exportTime - ACTIVITY_WINDOW_MILLISECONDS) return "last";
+	if (millis >= exportTime - 2 * ACTIVITY_WINDOW_MILLISECONDS) {
+		return "previous";
+	}
+	return undefined;
+}
+
+/**
+ * Checks if the user has at least one enabled recurring consumption rule.
+ *
+ * @param {UserWithSubCollections} user - The user.
+ * @return {boolean} True if at least one rule has `isEnabled === true`.
+ */
+export function hasActiveRecurringRule(user: UserWithSubCollections): boolean {
+	return (user.recurringConsumptions ?? []).some(
+		(recurringConsumption) => recurringConsumption?.isEnabled === true,
+	);
+}
+
+/**
  * Transforms the provided export data into a summary object.
  * @param {ConsolidatedUsers} userDataMap - The source data to transform.
- * @returns {GlobalSummary} The transformed summary object.
+ * @param {string[]} userIdBlacklist - IDs of users to exclude.
+ * @param {number} exportTime - The export time in milliseconds. Activity windows are relative to it.
+ * @returns {SummariseUserDataResult} The summary object and diagnostics for logging.
  */
-export function transformUserData(
+export function summariseUserData(
 	userDataMap: ConsolidatedUsers,
 	userIdBlacklist: string[],
-): GlobalSummary {
+	exportTime: number,
+): SummariseUserDataResult {
 	const globalSummary: GlobalSummary = {
-		date: new Date().getTime(),
+		date: exportTime,
 		daysPeriod: 1,
 		countries: [],
 	};
+	const diagnostics: SummaryDiagnostics = {
+		manualConsumptionsWithInvalidCreatedAt: 0,
+		manualConsumptionsWithFutureCreatedAt: 0,
+	};
+	const blacklistedUserIds = new Set(userIdBlacklist);
 
 	for (const userID of Object.keys(userDataMap)) {
-		if (userIdBlacklist.includes(userID)) {
+		if (blacklistedUserIds.has(userID)) {
 			continue; // Skip blacklisted users
 		}
 
@@ -92,9 +223,34 @@ export function transformUserData(
 		currentCity.users.userCount ??= 0;
 		currentCity.users.userCount++;
 
+		if (hasActiveRecurringRule(userData)) {
+			currentCity.users.usersWithActiveRecurringRule++;
+		}
+
+		let isActiveLast28Days = false;
+		let isActivePrevious28Days = false;
+
 		if (hasConsumptions(userData)) {
 			if (userData.consumptions) {
 				for (const consumption of userData.consumptions) {
+					const origin = getConsumptionOrigin(consumption);
+
+					if (origin === "manual") {
+						const createdAtMillis = timestampToMillis(consumption.createdAt);
+						if (createdAtMillis === undefined) {
+							diagnostics.manualConsumptionsWithInvalidCreatedAt++;
+						} else if (createdAtMillis >= exportTime) {
+							diagnostics.manualConsumptionsWithFutureCreatedAt++;
+						} else {
+							const activityWindow = getActivityWindow(
+								createdAtMillis,
+								exportTime,
+							);
+							if (activityWindow === "last") isActiveLast28Days = true;
+							if (activityWindow === "previous") isActivePrevious28Days = true;
+						}
+					}
+
 					currentCity.users.consumptionsCount =
 						(currentCity?.users.consumptionsCount || 0) + 1;
 
@@ -119,6 +275,7 @@ export function transformUserData(
 					category.energyExpended =
 						(category?.energyExpended || 0) + (consumption.energyExpended || 0);
 					category.consumptionsCount = (category?.consumptionsCount || 0) + 1;
+					category.consumptionsByOrigin[origin]++;
 
 					if (consumption.category === "electricity") {
 						const inputSource =
@@ -201,6 +358,9 @@ export function transformUserData(
 				}
 			}
 		}
+
+		if (isActiveLast28Days) currentCity.users.activeUsersLast28Days++;
+		if (isActivePrevious28Days) currentCity.users.activeUsersPrevious28Days++;
 
 		if (hasConsumptionSummary(userData)) {
 			if (userData.consumptionSummaries) {
@@ -320,7 +480,7 @@ export function transformUserData(
 		}
 	}
 
-	return globalSummary;
+	return { summary: globalSummary, diagnostics };
 }
 
 /**
@@ -349,7 +509,9 @@ function newCity(cityID: string): GlobalSummaryCity {
 		users: {
 			userCount: 0,
 			consumptionsCount: 0,
-			// recurringConsumptionsCount: undefined,
+			activeUsersLast28Days: 0,
+			activeUsersPrevious28Days: 0,
+			usersWithActiveRecurringRule: 0,
 			genders: [],
 		},
 	};
@@ -439,6 +601,7 @@ function newConsumptionSummary(
 		carbonEmissions: 0,
 		energyExpended: 0,
 		consumptionsCount: 0,
+		consumptionsByOrigin: { manual: 0, recurring: 0, pvInvestment: 0 },
 		// activeUsers: undefined,
 		categorySource: [],
 		temporal: [],

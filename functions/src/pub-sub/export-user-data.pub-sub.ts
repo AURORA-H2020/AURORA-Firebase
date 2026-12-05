@@ -6,7 +6,7 @@ import type { Consumption } from "../models/consumption/consumption";
 import type { ConsumptionSummary } from "../models/consumption-summary/consumption-summary";
 import type { RecurringConsumption } from "../models/recurring-consumption/recurring-consumption";
 import {
-	transformUserData,
+	summariseUserData,
 	type ConsolidatedUsers,
 	type UserWithSubCollections,
 } from "../shared-functions/export-user-data/summarise-user-data";
@@ -80,6 +80,7 @@ function anonymiseUserData(
  * A Cloud Function which is triggered by a pub/sub every day at 00:30.
  * It creates an extract of all Firestore documents within the user collection,
  * summarises the data, and uploads a JSON object to a cloud bucket.
+ * Activity windows in the summary (last 28 days, previous 28 days) are relative to the export time.
  */
 export const exportUserData = onSchedule(
 	{
@@ -129,7 +130,7 @@ export const exportUserData = onSchedule(
 						(doc) => doc.data() as ConsumptionSummary,
 					);
 
-				// Recurring consumptions are currently not needed for the summarised export, but included in the backup
+				// Recurring consumptions are used for `usersWithActiveRecurringRule` in the summary and included in the backup
 				const recurringConsumptionsSnapshot = await firestore
 					.collection(FirebaseConstants.collections.users.name)
 					.doc(userId)
@@ -143,9 +144,15 @@ export const exportUserData = onSchedule(
 					);
 			}
 
-			const transformedUserData = transformUserData(
+			const { summary: transformedUserData, diagnostics } = summariseUserData(
 				consolidatedUsers,
 				userIdBlacklist,
+				Date.now(),
+			);
+
+			console.log(
+				`Activity data quality: ${diagnostics.manualConsumptionsWithInvalidCreatedAt} manual consumptions with missing or invalid createdAt, ` +
+					`${diagnostics.manualConsumptionsWithFutureCreatedAt} with createdAt after export time; not counted as activity`,
 			);
 
 			// Get time from transformedUserData to ensure same timestamp on export
