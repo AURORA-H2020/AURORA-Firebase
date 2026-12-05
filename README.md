@@ -39,7 +39,7 @@ The AURORA Backend is built on the **Firebase** platform, leveraging serverless 
     *   **Firestore**: NoSQL document database with robust security rules.
     *   **Authentication**: Secure user identity management.
     *   **Storage**: Blob storage for user content and assets.
-*   **Testing**: Firestore security rules are tested with `mocha` and `@firebase/rules-unit-testing` against the Firestore emulator. Cloud Functions: CI runs lint, build and unit tests (`npm test` in `functions/`, Node.js built-in test runner) on every push and before every deployment. Unit tests currently cover the aggregation of the dashboard export, including a regression test against the output of the original export code (`functions/test/fixtures/generate-legacy-summary.sh` regenerates its expected JSON).
+*   **Testing**: Firestore security rules are tested with `mocha` and `@firebase/rules-unit-testing` against the Firestore emulator. Cloud Functions: CI runs lint, build and unit tests (`npm test` in `functions/`, Node.js built-in test runner) on every push and before every deployment.
 
 ## Installation & Setup
 
