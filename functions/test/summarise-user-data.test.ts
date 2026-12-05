@@ -9,6 +9,7 @@ import type { RecurringConsumption } from "../src/models/recurring-consumption/r
 import {
 	getActivityWindow,
 	getConsumptionOrigin,
+	normaliseUserLabels,
 	summariseUserData,
 	timestampToMillis,
 	type ConsolidatedUsers,
@@ -73,8 +74,18 @@ function findCity(
 	return city;
 }
 
+const KNOWN_LOCATIONS = new Map([
+	["country-a", new Set(["city-a"])],
+	["country-b", new Set(["city-b"])],
+	["country-without-cities", new Set<string>()],
+]);
+
 function summarise(users: ConsolidatedUsers, blacklist: string[] = []) {
-	return summariseUserData(users, blacklist, EXPORT_TIME);
+	return summariseUserData(users, {
+		userIdBlacklist: blacklist,
+		exportTime: EXPORT_TIME,
+		knownLocations: KNOWN_LOCATIONS,
+	});
 }
 
 describe("getActivityWindow", () => {
@@ -138,6 +149,16 @@ describe("timestampToMillis", () => {
 			timestampToMillis({ seconds: 1234, nanoseconds: 567000000 }),
 			1234567,
 		);
+		// nanoseconds boundaries
+		assert.equal(timestampToMillis({ seconds: 1234, nanoseconds: 0 }), 1234000);
+		assert.equal(
+			timestampToMillis({ seconds: 1234, nanoseconds: 999_999_999 }),
+			1234999,
+		);
+		assert.equal(
+			timestampToMillis({ seconds: -1, nanoseconds: 0 }),
+			-1000,
+		);
 	});
 	it("rejects missing and invalid values", () => {
 		for (const value of [
@@ -148,9 +169,89 @@ describe("timestampToMillis", () => {
 			{},
 			new Date(Number.NaN),
 			{ seconds: "1234" },
+			{ seconds: 1234 }, // nanoseconds missing
+			{ seconds: 1234.5, nanoseconds: 0 },
+			{ seconds: 1234, nanoseconds: 1.5 },
+			{ seconds: 1234, nanoseconds: -1 },
+			{ seconds: 1234, nanoseconds: 1_000_000_000 },
+			{ seconds: 1234, nanoseconds: "0" },
+			{ seconds: Number.NaN, nanoseconds: 0 },
+			{ seconds: Number.POSITIVE_INFINITY, nanoseconds: 0 },
 		]) {
 			assert.equal(timestampToMillis(value), undefined, String(value));
 		}
+	});
+});
+
+describe("normaliseUserLabels", () => {
+	const labels = (
+		country: unknown,
+		city: unknown,
+		gender: unknown = undefined,
+	) =>
+		normaliseUserLabels(
+			{ country, city, gender } as Parameters<typeof normaliseUserLabels>[0],
+			KNOWN_LOCATIONS,
+		);
+
+	it("keeps known country, city and gender", () => {
+		assert.deepEqual(labels("country-a", "city-a", "nonBinary"), {
+			countryID: "country-a",
+			cityID: "city-a",
+			gender: "nonBinary",
+			isUnknownCountry: false,
+			isUnknownCity: false,
+			isUnknownGender: false,
+		});
+	});
+
+	it("maps missing, null and empty values to fallbacks without reporting them", () => {
+		for (const value of [undefined, null, ""]) {
+			assert.deepEqual(labels(value, value, value), {
+				countryID: "otherCountry",
+				cityID: "otherCity",
+				gender: "unknown",
+				isUnknownCountry: false,
+				isUnknownCity: false,
+				isUnknownGender: false,
+			});
+		}
+		assert.equal(labels("country-a", "").cityID, "otherCity");
+		assert.equal(labels("country-a", "").isUnknownCity, false);
+	});
+
+	it("maps a UID-like city to otherCity", () => {
+		const result = labels("country-a", "Xy7kPq2RsT9uVw3zAb4cDe5fGh61");
+		assert.equal(result.countryID, "country-a");
+		assert.equal(result.cityID, "otherCity");
+		assert.equal(result.isUnknownCity, true);
+	});
+
+	it("maps an unknown country to otherCountry and drops its city", () => {
+		const result = labels("free text", "city-a");
+		assert.equal(result.countryID, "otherCountry");
+		assert.equal(result.cityID, "otherCity");
+		assert.equal(result.isUnknownCountry, true);
+		assert.equal(result.isUnknownCity, true);
+	});
+
+	it("maps a city of a different country to otherCity", () => {
+		const result = labels("country-a", "city-b");
+		assert.equal(result.countryID, "country-a");
+		assert.equal(result.cityID, "otherCity");
+		assert.equal(result.isUnknownCity, true);
+	});
+
+	it("maps non-string values and unknown genders to fallbacks", () => {
+		const result = labels(42, { id: "city-a" }, "MALE");
+		assert.equal(result.countryID, "otherCountry");
+		assert.equal(result.cityID, "otherCity");
+		assert.equal(result.gender, "unknown");
+		assert.equal(result.isUnknownGender, true);
+	});
+
+	it("does not treat inherited object keys as known", () => {
+		assert.equal(labels("constructor", "toString").countryID, "otherCountry");
 	});
 });
 
@@ -209,6 +310,12 @@ describe("summariseUserData", () => {
 	it("does not count missing or invalid createdAt as activity and reports them", () => {
 		const invalid = [
 			consumption({ createdAt: undefined as unknown as Timestamp }),
+			consumption({
+				createdAt: {
+					seconds: Math.floor((EXPORT_TIME - DAY) / 1000),
+					nanoseconds: 1_000_000_000,
+				} as unknown as Timestamp,
+			}),
 			consumption({ createdAt: "yesterday" as unknown as Timestamp }),
 			consumption({ createdAt: null as unknown as Timestamp }),
 		];
@@ -228,11 +335,9 @@ describe("summariseUserData", () => {
 		const city = findCity(summary, "country-a", "city-a");
 		assert.equal(city.users.activeUsersLast28Days, 0);
 		assert.equal(city.users.activeUsersPrevious28Days, 0);
-		assert.equal(city.users.consumptionsCount, 5);
-		assert.deepEqual(diagnostics, {
-			manualConsumptionsWithInvalidCreatedAt: 3,
-			manualConsumptionsWithFutureCreatedAt: 1,
-		});
+		assert.equal(city.users.consumptionsCount, 6);
+		assert.equal(diagnostics.manualConsumptionsWithInvalidCreatedAt, 4);
+		assert.equal(diagnostics.manualConsumptionsWithFutureCreatedAt, 1);
 	});
 
 	it("counts users with at least one enabled recurring rule once", () => {
@@ -390,6 +495,54 @@ describe("summariseUserData", () => {
 
 		const regular = findCity(summary, "country-a", "city-a");
 		assert.equal(regular.users.activeUsersLast28Days, 1);
+	});
+
+	it("merges invalid, empty and missing labels into single fallback entries and counts them", () => {
+		const uid = "Xy7kPq2RsT9uVw3zAb4cDe5fGh61";
+		const { summary, diagnostics } = summarise({
+			emptyStrings: user({ country: "", city: "", gender: "" as never }),
+			missing: user({
+				country: undefined as unknown as string,
+				city: undefined,
+				gender: undefined,
+			}),
+			unknownCountry: user({ country: "Narnia", city: "city-a" }),
+			uidAsCity: user({ city: uid, gender: uid as never }),
+			wrongCountryCity: user({ city: "city-b" }),
+			valid: user({ gender: "female" }),
+		});
+
+		assert.deepEqual(
+			summary.countries.map((c) => c.countryID),
+			["otherCountry", "country-a"],
+		);
+		const otherCountry = findCity(summary, "otherCountry", "otherCity");
+		assert.equal(summary.countries[0].cities.length, 1);
+		assert.equal(otherCountry.users.userCount, 3);
+		assert.deepEqual(otherCountry.users.genders, [
+			{ demographicCategory: "unknown", count: 3 },
+		]);
+
+		const countryA = summary.countries[1];
+		assert.deepEqual(
+			countryA.cities.map((c) => [c.cityID, c.users.userCount]),
+			[
+				["otherCity", 2],
+				["city-a", 1],
+			],
+		);
+		assert.deepEqual(diagnostics, {
+			manualConsumptionsWithInvalidCreatedAt: 0,
+			manualConsumptionsWithFutureCreatedAt: 0,
+			unknownCountries: 1,
+			unknownCities: 3,
+			unknownGenders: 1,
+		});
+
+		const json = JSON.stringify(summary);
+		assert.ok(!json.includes(uid));
+		assert.ok(!json.includes("Narnia"));
+		assert.ok(!json.includes("\"\""));
 	});
 
 	it("does not include user ids in the summary", () => {

@@ -16,6 +16,7 @@ import type {
 } from "../../models/global-summary/label/consumption-type-labels";
 import type { RecurringConsumption } from "../../models/recurring-consumption/recurring-consumption";
 import type { User } from "../../models/user/user";
+import type { UserGender } from "../../models/user/user-gender";
 
 /*
  * Pure aggregation logic of the `exportUserData` function.
@@ -31,6 +32,25 @@ export interface UserWithSubCollections extends User {
 export interface ConsolidatedUsers {
 	[userId: string]: UserWithSubCollections;
 }
+
+/**
+ * Known country IDs (`countries/{id}`) mapped to their known city IDs (`countries/{id}/cities/{id}`).
+ */
+export type KnownLocations = ReadonlyMap<string, ReadonlySet<string>>;
+
+export const OTHER_COUNTRY_ID = "otherCountry";
+export const OTHER_CITY_ID = "otherCity";
+export const UNKNOWN_GENDER = "unknown";
+
+/**
+ * All values of {@link UserGender}. Keep in sync with the type.
+ */
+export const USER_GENDERS: readonly UserGender[] = [
+	"male",
+	"female",
+	"nonBinary",
+	"other",
+];
 
 /**
  * Length of one activity window in days.
@@ -66,6 +86,43 @@ export interface SummaryDiagnostics {
 	 * (e.g. wrong device clock). They are not counted as activity.
 	 */
 	manualConsumptionsWithFutureCreatedAt: number;
+	/**
+	 * Non-blacklisted users whose non-empty `country` is not a known country ID (mapped to `otherCountry`).
+	 */
+	unknownCountries: number;
+	/**
+	 * Non-blacklisted users whose non-empty `city` is not a known city of their (valid) country,
+	 * or whose country is unknown (mapped to `otherCity`).
+	 */
+	unknownCities: number;
+	/**
+	 * Non-blacklisted users whose non-empty `gender` is not a known gender (mapped to `unknown`).
+	 */
+	unknownGenders: number;
+}
+
+export interface SummariseUserDataOptions {
+	/**
+	 * IDs of users to exclude.
+	 */
+	userIdBlacklist: string[];
+	/**
+	 * The export time in milliseconds. Activity windows are relative to it.
+	 */
+	exportTime: number;
+	/**
+	 * Known countries and cities. User profile values not listed here are not copied into the summary.
+	 */
+	knownLocations: KnownLocations;
+}
+
+export interface NormalisedUserLabels {
+	countryID: string;
+	cityID: string;
+	gender: string;
+	isUnknownCountry: boolean;
+	isUnknownCity: boolean;
+	isUnknownGender: boolean;
 }
 
 export interface SummariseUserDataResult {
@@ -93,6 +150,7 @@ export function getConsumptionOrigin(
 
 /**
  * Converts a Firestore timestamp (or a Date, or a plain `{ seconds, nanoseconds }` object) to milliseconds.
+ * Plain objects need integer `seconds` and integer `nanoseconds` in 0..999,999,999.
  *
  * @param {unknown} value - The value to convert.
  * @return {number | undefined} The milliseconds since epoch, or undefined if the value is missing or invalid.
@@ -111,10 +169,15 @@ export function timestampToMillis(value: unknown): number | undefined {
 		};
 		if (typeof timestamp.toMillis === "function") {
 			millis = (timestamp.toMillis as () => unknown).call(value) as number;
-		} else if (typeof timestamp.seconds === "number") {
-			const nanoseconds =
-				typeof timestamp.nanoseconds === "number" ? timestamp.nanoseconds : 0;
-			millis = timestamp.seconds * 1000 + Math.floor(nanoseconds / 1e6);
+		} else if (
+			Number.isInteger(timestamp.seconds) &&
+			Number.isInteger(timestamp.nanoseconds) &&
+			(timestamp.nanoseconds as number) >= 0 &&
+			(timestamp.nanoseconds as number) <= 999_999_999
+		) {
+			millis =
+				(timestamp.seconds as number) * 1000 +
+				Math.floor((timestamp.nanoseconds as number) / 1e6);
 		}
 	}
 
@@ -155,16 +218,61 @@ export function hasActiveRecurringRule(user: UserWithSubCollections): boolean {
 }
 
 /**
+ * Checks if a profile value is missing or empty (these use the fallback without being reported).
+ *
+ * @param {unknown} value - The profile value.
+ * @return {boolean} True if the value is undefined, null or an empty string.
+ */
+function isMissing(value: unknown): boolean {
+	return value === undefined || value === null || value === "";
+}
+
+/**
+ * Maps the owner-writable profile fields country, city and gender to known values,
+ * so that free text (e.g. a user ID) never ends up in the public summary.
+ * Missing, empty or unknown values use the fallbacks `otherCountry`, `otherCity` and `unknown`.
+ * A city is only kept if it belongs to the user's (known) country.
+ *
+ * @param {Pick<User, "country" | "city" | "gender">} user - The user profile.
+ * @param {KnownLocations} knownLocations - Known countries and their cities.
+ * @return {NormalisedUserLabels} The labels to use for lookup and creation.
+ */
+export function normaliseUserLabels(
+	user: Pick<User, "country" | "city" | "gender">,
+	knownLocations: KnownLocations,
+): NormalisedUserLabels {
+	const country: unknown = user.country;
+	const city: unknown = user.city;
+	const gender: unknown = user.gender;
+
+	const knownCities =
+		typeof country === "string" ? knownLocations.get(country) : undefined;
+	const countryID = knownCities ? (country as string) : OTHER_COUNTRY_ID;
+	const cityID =
+		knownCities && typeof city === "string" && knownCities.has(city)
+			? city
+			: OTHER_CITY_ID;
+	const isKnownGender = (USER_GENDERS as readonly unknown[]).includes(gender);
+
+	return {
+		countryID,
+		cityID,
+		gender: isKnownGender ? (gender as string) : UNKNOWN_GENDER,
+		isUnknownCountry: !knownCities && !isMissing(country),
+		isUnknownCity: cityID === OTHER_CITY_ID && !isMissing(city),
+		isUnknownGender: !isKnownGender && !isMissing(gender),
+	};
+}
+
+/**
  * Transforms the provided export data into a summary object.
  * @param {ConsolidatedUsers} userDataMap - The source data to transform.
- * @param {string[]} userIdBlacklist - IDs of users to exclude.
- * @param {number} exportTime - The export time in milliseconds. Activity windows are relative to it.
+ * @param {SummariseUserDataOptions} options - Blacklist, export time and known locations.
  * @returns {SummariseUserDataResult} The summary object and diagnostics for logging.
  */
 export function summariseUserData(
 	userDataMap: ConsolidatedUsers,
-	userIdBlacklist: string[],
-	exportTime: number,
+	{ userIdBlacklist, exportTime, knownLocations }: SummariseUserDataOptions,
 ): SummariseUserDataResult {
 	const globalSummary: GlobalSummary = {
 		date: exportTime,
@@ -174,6 +282,9 @@ export function summariseUserData(
 	const diagnostics: SummaryDiagnostics = {
 		manualConsumptionsWithInvalidCreatedAt: 0,
 		manualConsumptionsWithFutureCreatedAt: 0,
+		unknownCountries: 0,
+		unknownCities: 0,
+		unknownGenders: 0,
 	};
 	const blacklistedUserIds = new Set(userIdBlacklist);
 
@@ -184,31 +295,32 @@ export function summariseUserData(
 
 		const userData = userDataMap[userID] as UserWithSubCollections;
 
+		const labels = normaliseUserLabels(userData, knownLocations);
+		if (labels.isUnknownCountry) diagnostics.unknownCountries++;
+		if (labels.isUnknownCity) diagnostics.unknownCities++;
+		if (labels.isUnknownGender) diagnostics.unknownGenders++;
+		const { countryID, cityID, gender: genderName } = labels;
+
 		let currentCountry = globalSummary.countries.find(
-			(e) => e.countryID === (userData.country || "otherCountry"),
+			(e) => e.countryID === countryID,
 		);
 		if (!currentCountry) {
-			const countryID = userData.country ?? "otherCountry";
 			globalSummary.countries.push(newCountry(countryID));
 			currentCountry = globalSummary.countries.find(
 				(e) => e.countryID === countryID,
 			);
 		}
 
-		let currentCity = currentCountry?.cities.find(
-			(e) => e.cityID === (userData.city || "otherCity"),
-		);
+		let currentCity = currentCountry?.cities.find((e) => e.cityID === cityID);
 		if (!currentCity) {
-			const cityID = userData.city ?? "otherCity";
 			currentCountry?.cities.push(newCity(cityID));
 			currentCity = currentCountry?.cities.find((e) => e.cityID === cityID);
 		}
 
 		let currentGender = currentCity?.users.genders.find(
-			(e) => e.demographicCategory === (userData.gender || "unknown"),
+			(e) => e.demographicCategory === genderName,
 		);
 		if (!currentGender) {
-			const genderName = userData.gender ?? "unknown";
 			currentCity?.users.genders.push(newGender(genderName));
 			currentGender = currentCity?.users.genders.find(
 				(e) => e.demographicCategory === genderName,

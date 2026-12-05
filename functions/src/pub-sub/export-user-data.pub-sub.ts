@@ -8,6 +8,7 @@ import type { RecurringConsumption } from "../models/recurring-consumption/recur
 import {
 	summariseUserData,
 	type ConsolidatedUsers,
+	type KnownLocations,
 	type UserWithSubCollections,
 } from "../shared-functions/export-user-data/summarise-user-data";
 import { FirebaseConstants } from "../utils/firebase-constants";
@@ -20,6 +21,38 @@ initializeAppIfNeeded();
 const firestore = getFirestore();
 
 type AnonymisedUser = Omit<UserWithSubCollections, "firstName" | "lastName">;
+
+/**
+ * Reads the IDs of all countries and their cities (no document fields).
+ * Used to map owner-writable profile values to known locations before they go into the public summary.
+ *
+ * @return {Promise<KnownLocations>} Known country IDs mapped to their city IDs.
+ */
+async function getKnownLocations(): Promise<KnownLocations> {
+	const knownLocations = new Map<string, Set<string>>();
+	const countriesSnapshot = await firestore
+		.collection(FirebaseConstants.collections.countries.name)
+		.select()
+		.get();
+
+	for (const countryDoc of countriesSnapshot.docs) {
+		const citiesSnapshot = await countryDoc.ref
+			.collection(FirebaseConstants.collections.countries.cities.name)
+			.select()
+			.get();
+		knownLocations.set(
+			countryDoc.id,
+			new Set(citiesSnapshot.docs.map((cityDoc) => cityDoc.id)),
+		);
+	}
+
+	if (knownLocations.size === 0) {
+		// Without known countries every user would be mapped to otherCountry; better write no snapshot
+		throw new Error("No countries found, aborting export");
+	}
+
+	return knownLocations;
+}
 
 /**
  * Anonymises the user data by removing the first and last names from the user objects.
@@ -104,6 +137,8 @@ export const exportUserData = onSchedule(
 
 			const userIdBlacklist = firebaseConfig.docs.map((doc) => doc.id);
 
+			const knownLocations = await getKnownLocations();
+
 			for (const doc of usersSnapshot.docs) {
 				const userId = doc.id;
 				consolidatedUsers[userId] = doc.data() as UserWithSubCollections;
@@ -146,13 +181,17 @@ export const exportUserData = onSchedule(
 
 			const { summary: transformedUserData, diagnostics } = summariseUserData(
 				consolidatedUsers,
-				userIdBlacklist,
-				Date.now(),
+				{ userIdBlacklist, exportTime: Date.now(), knownLocations },
 			);
 
+			// Counts only, no user data or profile values
 			console.log(
 				`Activity data quality: ${diagnostics.manualConsumptionsWithInvalidCreatedAt} manual consumptions with missing or invalid createdAt, ` +
 					`${diagnostics.manualConsumptionsWithFutureCreatedAt} with createdAt after export time; not counted as activity`,
+			);
+			console.log(
+				`Profile labels mapped to fallback: ${diagnostics.unknownCountries} unknown countries (otherCountry), ` +
+					`${diagnostics.unknownCities} unknown cities (otherCity), ${diagnostics.unknownGenders} unknown genders (unknown)`,
 			);
 
 			// Get time from transformedUserData to ensure same timestamp on export
