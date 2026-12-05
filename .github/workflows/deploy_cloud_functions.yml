@@ -24,5 +24,14 @@ jobs:
       - name: Install Cloud Functions Dependencies
         run: npm ci
         working-directory: functions
+      - name: Lint
+        run: npm run lint
+        working-directory: functions
+      - name: Build
+        run: npm run build
+        working-directory: functions
+      - name: Unit Tests
+        run: npm test
+        working-directory: functions
       - name: Deploy Cloud Functions to Firebase
         run: firebase deploy --force --only functions --non-interactive --token ${{ secrets.FIREBASE_TOKEN }}
