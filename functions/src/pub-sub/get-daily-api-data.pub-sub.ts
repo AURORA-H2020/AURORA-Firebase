@@ -30,7 +30,7 @@ export const getDailyApiData = onSchedule(
 	async () => {
 		const resultStatus: {
 			success: boolean;
-			error?: unknown;
+			error?: string;
 			plantId: string;
 		}[] = [];
 
@@ -69,6 +69,12 @@ export const getDailyApiData = onSchedule(
 		});
 
 		await Promise.all(promises);
-		console.log(resultStatus);
+		const failed = resultStatus.filter((result) => !result.success);
+		console.log(
+			`getDailyApiData: ${resultStatus.length - failed.length}/${resultStatus.length} plants succeeded`,
+		);
+		if (failed.length > 0) {
+			console.error("getDailyApiData failures:", JSON.stringify(failed));
+		}
 	},
 );

@@ -1,5 +1,6 @@
 import axios, { type AxiosResponse } from "axios";
 import type { PvPlant } from "../models/pv-plants/pv-plant";
+import { describePvApiError } from "../utils/describe-pv-api-error";
 import { FirebaseConstants } from "../utils/firebase-constants";
 import { initializeAppIfNeeded } from "../utils/initialize-app-if-needed";
 
@@ -13,6 +14,8 @@ interface QpvApiResponse {
 	}[];
 }
 
+const ENDPOINT_NAME = "get-kpi-1d";
+
 export const savePvApiData = async ({
 	plantDoc,
 	startDate,
@@ -25,7 +28,7 @@ export const savePvApiData = async ({
 	secrets: { pvApiToken: string; pvApiBaseUrl: string };
 }) => {
 	const apiToken = secrets.pvApiToken;
-	const apiUrl = `${secrets.pvApiBaseUrl}/v1/plants/${plantDoc.data().plantId}/get-kpi-1d`;
+	const apiUrl = `${secrets.pvApiBaseUrl}/v1/plants/${plantDoc.data().plantId}/${ENDPOINT_NAME}`;
 
 	try {
 		const response = (await axios({
@@ -56,7 +59,12 @@ export const savePvApiData = async ({
 			),
 		);
 	} catch (error) {
-		return { success: false, error };
+		// Return a plain string: raw AxiosErrors are not JSON-encodable and carry the token
+		const message = describePvApiError(error, ENDPOINT_NAME);
+		console.error(
+			`savePvApiData failed for plant ${plantDoc.data().plantId}: ${message}`,
+		);
+		return { success: false, error: message };
 	}
 
 	return { success: true };
